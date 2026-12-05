@@ -30,6 +30,7 @@ except Exception:
 
 API_BASE = st.secrets.get("API_BASE_URL", "https://cybersense-api-vorj.onrender.com")
 CHAT_ENDPOINT = f"{API_BASE}/api/v1/chat"
+UPLOAD_ENDPOINT = f"{API_BASE}/api/v1/documents"
 
 
 # ── Page config ─────────────────────────────────────────────────────────────────
@@ -99,6 +100,34 @@ with st.sidebar:
         st.rerun()
 
     # Health check
+    st.divider()
+    st.markdown("**📄 Upload Documents**")
+    uploaded_files = st.file_uploader(
+        "Drag & drop files to index into Qdrant",
+        type=["pdf", "docx", "md", "txt", "html"],
+        accept_multiple_files=True,
+        key="sidebar_file_uploader",
+        help="Supported: PDF, DOCX, MD, TXT, HTML (max 25 MB each)",
+    )
+    if uploaded_files and st.button("📤 Upload & Index", use_container_width=True):
+        for uf in uploaded_files:
+            with st.spinner(f"Indexing {uf.name}..."):
+                try:
+                    resp = httpx.post(
+                        UPLOAD_ENDPOINT,
+                        files={"file": (uf.name, uf.getvalue(), uf.type or "application/octet-stream")},
+                        timeout=90,
+                    )
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        st.success(
+                            f"✅ {uf.name} indexed (added: {data.get('added', 0)}, updated: {data.get('updated', 0)})"
+                        )
+                    else:
+                        st.error(f"❌ {uf.name}: HTTP {resp.status_code} — {resp.text}")
+                except Exception as exc:
+                    st.error(f"❌ {uf.name}: Upload failed — {exc}")
+
     st.divider()
     st.markdown("**🔌 API Status**")
     if st.button("Check health", use_container_width=True):

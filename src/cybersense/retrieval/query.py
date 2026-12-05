@@ -105,6 +105,10 @@ class QueryPipeline:
             dense_chunks = await dense_coro
         timings["retrieve_ms"] = (time.perf_counter() - t0) * 1000
 
+        # Filter out low-relevance dense noise below configured threshold
+        if self.cfg.relevance_threshold > 0:
+            dense_chunks = [c for c in dense_chunks if c.score >= self.cfg.relevance_threshold]
+
         # 4. Sparse (BM25) retrieval — apply source/doc_type filter post-hoc
         t0 = time.perf_counter()
         sparse_chunks = self.bm25.search(rewritten, k=self.cfg.k_sparse)
