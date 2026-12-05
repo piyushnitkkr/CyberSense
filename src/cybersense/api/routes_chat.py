@@ -20,7 +20,7 @@ from cybersense.api.deps import (
     verify_api_key,
 )
 from cybersense.config import Settings, get_settings
-from cybersense.db.session import get_session
+from cybersense.db.session import _SessionFactory, get_session
 from cybersense.db.tables import Feedback, Message, Session
 from cybersense.generation.citations import build_citations
 from cybersense.generation.guardrails import check_input
@@ -110,10 +110,22 @@ async def chat(
         fallback_system, fallback_user = build_fallback_prompt(req.message, history)
         if req.stream:
             return _stream_response(
-                llm, fallback_system, fallback_user, [], session.id, rewritten_query, latency_ms, db
+                llm,
+                fallback_system,
+                fallback_user,
+                [],
+                session.id,
+                req.message,
+                rewritten_query,
+                latency_ms,
+                settings.generation.max_tokens,
+                settings.generation.temperature,
             )
         answer_raw = await llm.generate(
-            fallback_user, system=fallback_system, max_tokens=settings.generation.max_tokens
+            fallback_user,
+            system=fallback_system,
+            max_tokens=settings.generation.max_tokens,
+            temperature=settings.generation.temperature,
         )
         answer_text = answer_raw.strip()
         citations: list[Citation] = []
@@ -121,10 +133,22 @@ async def chat(
         system, user_msg = build_chat_prompt(req.message, chunks, history)
         if req.stream:
             return _stream_response(
-                llm, system, user_msg, chunks, session.id, rewritten_query, latency_ms, db
+                llm,
+                system,
+                user_msg,
+                chunks,
+                session.id,
+                req.message,
+                rewritten_query,
+                latency_ms,
+                settings.generation.max_tokens,
+                settings.generation.temperature,
             )
         answer_raw = await llm.generate(
-            user_msg, system=system, max_tokens=settings.generation.max_tokens
+            user_msg,
+            system=system,
+            max_tokens=settings.generation.max_tokens,
+            temperature=settings.generation.temperature,
         )
         answer_text, citations = build_citations(answer_raw, chunks)
 
@@ -161,19 +185,61 @@ async def chat(
     )
 
 
-def _stream_response(llm, system, user_msg, chunks, session_id, rewritten_query, latency_ms, db):
-    """Return a StreamingResponse with SSE-formatted tokens."""
+def _stream_response(
+    llm: LLMClient,
+    system: str,
+    user_msg: str,
+    chunks: list,
+    session_id: str,
+    user_message: str,
+    rewritten_query: str,
+    latency_ms: dict[str, float],
+    max_tokens: int,
+    temperature: float,
+):
+    """Return a StreamingResponse with SSE-formatted tokens and persist turn to DB."""
 
     async def _generate() -> AsyncIterator[str]:
         collected = []
-        async for token in llm.stream(user_msg, system=system):
+        async for token in llm.stream(
+            user_msg, system=system, max_tokens=max_tokens, temperature=temperature
+        ):
             collected.append(token)
             yield f"data: {json.dumps({'token': token})}\n\n"
 
         full_answer = "".join(collected)
-        clean, citations = build_citations(full_answer, chunks)
+        if chunks:
+            clean, citations = build_citations(full_answer, chunks)
+        else:
+            clean, citations = full_answer.strip(), []
+
+        # Persist user & assistant messages using a fresh session after streaming
+        message_id = str(uuid.uuid4())
+        async with _SessionFactory() as stream_db:
+            stream_db.add(
+                Message(
+                    id=message_id,
+                    session_id=session_id,
+                    role="user",
+                    content=user_message,
+                    rewritten_query=rewritten_query,
+                    latency_ms_json=json.dumps(latency_ms),
+                )
+            )
+            stream_db.add(
+                Message(
+                    id=str(uuid.uuid4()),
+                    session_id=session_id,
+                    role="assistant",
+                    content=clean,
+                    citations_json=json.dumps([c.model_dump() for c in citations]),
+                )
+            )
+            await stream_db.commit()
+
         payload = {
             "done": True,
+            "message_id": message_id,
             "answer": clean,
             "citations": [c.model_dump() for c in citations],
             "session_id": session_id,

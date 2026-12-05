@@ -119,7 +119,8 @@ def maybe_translate(text: str, source_lang: str) -> tuple[str, str | None]:
         src = source_lang.split("-")[0]  # e.g. 'hi' from 'hi-IN'
         translated = _GoogleTranslator(source=src, target="en").translate(text)
         return (translated, text) if translated and translated.lower() != text.lower() else (text, None)
-    except Exception:
+    except Exception as exc:
+        st.warning(f"⚠️ Auto-translation failed ({exc}); sending original text.", icon="⚠️")
         return text, None
 
 
@@ -129,12 +130,13 @@ def stream_chat(
     sources: list[str],
 ) -> Generator[str, None, None]:
     """Stream a chat response from the CyberSense API via SSE."""
-    payload = {
+    payload: dict = {
         "message": query,
         "session_id": conv_id,
-        "source_filter": sources or None,
         "stream": True,
     }
+    if sources:
+        payload["filters"] = {"sources": sources}
     with httpx.stream(
         "POST",
         CHAT_ENDPOINT,

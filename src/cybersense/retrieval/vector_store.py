@@ -180,7 +180,7 @@ class VectorStore:
             ),
         )
 
-    def _build_filter(self, filters: dict[str, Any]) -> models.Filter:
+    def _build_filter(self, filters: dict[str, Any]) -> models.Filter | None:
         conditions = []
         if sources := filters.get("sources"):
             conditions.append(

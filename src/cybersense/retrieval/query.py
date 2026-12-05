@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import TYPE_CHECKING
 
@@ -75,23 +76,9 @@ class QueryPipeline:
         rewritten = await self._rewrite(query, history)
         timings["rewrite_ms"] = (time.perf_counter() - t0) * 1000
 
-        # 2. Entity extraction — short-circuit for exact IDs (CVE/CWE/ATT&CK)
+        # 2. Entity extraction + 3. Dense retrieval (parallelized Qdrant calls)
         t0 = time.perf_counter()
         entity_ids = extract_ids(rewritten)
-        entity_chunks: list[RetrievedChunk] = []
-        if entity_ids and hasattr(self.vector_store, "get_by_ids_filter"):
-            entity_chunks = await self.vector_store.get_by_ids_filter(entity_ids, limit=20)
-            # Respect source/doc_type filter on entity chunks too
-            if allowed_sources:
-                entity_chunks = [c for c in entity_chunks if c.metadata.source in allowed_sources]
-            if allowed_doc_types:
-                entity_chunks = [
-                    c for c in entity_chunks if c.metadata.doc_type in allowed_doc_types
-                ]
-        timings["entity_ms"] = (time.perf_counter() - t0) * 1000
-
-        # 3. Dense retrieval — Qdrant applies source/doc_type filter natively
-        t0 = time.perf_counter()
         if hasattr(self.embedder, "encode_query"):
             query_vec = self.embedder.encode_query(rewritten)
         elif hasattr(self.embedder, "embed_query"):
@@ -99,10 +86,24 @@ class QueryPipeline:
         else:
             query_vec = self.embedder.encode([rewritten])[0]
 
-        dense_chunks = await self.vector_store.search(
+        dense_coro = self.vector_store.search(
             query_vec, limit=self.cfg.k_dense, filters=filter_dict or None
         )
-        timings["dense_ms"] = (time.perf_counter() - t0) * 1000
+        entity_chunks: list[RetrievedChunk] = []
+        if entity_ids and hasattr(self.vector_store, "get_by_ids_filter"):
+            entity_chunks, dense_chunks = await asyncio.gather(
+                self.vector_store.get_by_ids_filter(entity_ids, limit=20),
+                dense_coro,
+            )
+            if allowed_sources:
+                entity_chunks = [c for c in entity_chunks if c.metadata.source in allowed_sources]
+            if allowed_doc_types:
+                entity_chunks = [
+                    c for c in entity_chunks if c.metadata.doc_type in allowed_doc_types
+                ]
+        else:
+            dense_chunks = await dense_coro
+        timings["retrieve_ms"] = (time.perf_counter() - t0) * 1000
 
         # 4. Sparse (BM25) retrieval — apply source/doc_type filter post-hoc
         t0 = time.perf_counter()

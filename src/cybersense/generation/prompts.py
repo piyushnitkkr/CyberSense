@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from cybersense.generation.guardrails import sanitize_chunk_text
 from cybersense.models import ChatMessage, RetrievedChunk
 
 # ── Main system prompt (used when KB chunks ARE found) ─────────────────────────
@@ -111,7 +112,7 @@ def build_context_block(chunks: list[RetrievedChunk]) -> str:
             f"[{i}] (source: {meta.source} | {meta.title} | "
             f"{meta.section_path or 'N/A'} | {meta.url or 'no URL'})"
         )
-        lines.append(f"{source_line}\n{chunk.text}")
+        lines.append(f"{source_line}\n{sanitize_chunk_text(chunk.text)}")
     return "\n\n".join(lines)
 
 
@@ -149,12 +150,3 @@ def build_fallback_prompt(
     user_msg += f"USER QUESTION:\n{question}"
 
     return _FALLBACK_SYSTEM_PROMPT, user_msg
-
-
-def no_context_response() -> str:
-    # Kept for streaming fallback path compatibility
-    return (
-        "⚠️ No matching documents found in the knowledge base. "
-        "Try rephrasing with specific IDs (e.g. CVE-XXXX-XXXX, CWE-89, T1059) "
-        "or upload a relevant document via the sidebar."
-    )

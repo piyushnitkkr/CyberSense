@@ -5,6 +5,7 @@ st.audio_input and SpeechRecognition (30+ languages).
 
 from __future__ import annotations
 
+import hashlib
 import io
 import speech_recognition as sr
 import streamlit as st
@@ -77,13 +78,14 @@ def render_voice_input(lang: str = DEFAULT_LANGUAGE_CODE, key: str = "voice_audi
     when a new recording is submitted, or None otherwise.
     """
     audio_file = st.audio_input("🎙️ Record your question", key=key)
+    last_hash_key = f"{key}_last_hash"
     if audio_file is None:
+        st.session_state.pop(last_hash_key, None)
         return None
 
     audio_bytes = audio_file.getvalue()
     # Prevent re-transcribing the exact same recording across Streamlit reruns
-    audio_hash = hash(audio_bytes)
-    last_hash_key = f"{key}_last_hash"
+    audio_hash = hashlib.md5(audio_bytes).hexdigest()
     if st.session_state.get(last_hash_key) == audio_hash:
         return None
 

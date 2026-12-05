@@ -119,7 +119,7 @@ class IngestionPipeline:
         if existing and existing.content_hash == doc.content_hash:
             return "skipped"
 
-        # Ultra-lightweight chunking to prevent any memory issues
+        # Chunk within embedding model's 512-token context window
         try:
             chunks = self._ultra_light_chunk(doc)
         except Exception as exc:
@@ -127,15 +127,6 @@ class IngestionPipeline:
                 "Failed to chunk document", extra={"doc_id": doc.doc_id, "error": str(exc)}
             )
             raise
-
-        # Cap chunks aggressively for Render's 512MB limit
-        MAX_CHUNKS = 10
-        if len(chunks) > MAX_CHUNKS:
-            logger.info(
-                "Capping document chunks for memory safety",
-                extra={"doc_id": doc.doc_id, "original": len(chunks), "capped": MAX_CHUNKS},
-            )
-            chunks = chunks[:MAX_CHUNKS]
 
         # Ultra-small batch embedding for safety
         texts = [c.text for c in chunks]
@@ -182,18 +173,17 @@ class IngestionPipeline:
         return action
 
     def _ultra_light_chunk(self, doc: Document) -> list[Chunk]:
-        """Lightweight chunking: splits text into capped-size chunks."""
+        """Lightweight chunking sized for 512-token embedding models and low RAM."""
 
         text = doc.text
         if not text.strip():
             return []
 
-        # Limit total text processed to prevent any memory issues
-        max_text_length = 15000  # ~3750 tokens - very conservative
+        max_text_length = 15000
         if len(text) > max_text_length:
             text = text[:max_text_length] + "... [content truncated for memory safety]"
             logger.info(
-                "PDF: text truncated for memory safety",
+                "Document text truncated for memory safety",
                 extra={
                     "doc_id": doc.doc_id,
                     "original_length": len(doc.text),
@@ -201,17 +191,18 @@ class IngestionPipeline:
                 },
             )
 
-        # Create minimal number of chunks
-        chunk_size = 7500  # ~1875 tokens per chunk
-        chunks = []
-        idx = 0
-        max_chunks = 3
+        # ~450 tokens per chunk with 200-char overlap (fits BAAI/bge-small-en-v1.5 512-token limit)
+        chunk_size = 1800
+        overlap = 200
+        step = chunk_size - overlap
+        max_chunks = 8
+        chunks: list[Chunk] = []
 
-        for i in range(0, min(len(text), max_chunks * chunk_size), chunk_size):
+        for idx, start in enumerate(range(0, len(text), step)):
             if idx >= max_chunks:
                 break
 
-            chunk_text = text[i : i + chunk_size]
+            chunk_text = text[start : start + chunk_size]
             if not chunk_text.strip():
                 continue
 
@@ -236,34 +227,6 @@ class IngestionPipeline:
                     doc_id=doc.doc_id,
                     text=chunk_text,
                     index=idx,
-                    metadata=meta,
-                )
-            )
-            idx += 1
-
-        # Ensure we have at least one chunk if there's text
-        if not chunks and text.strip():
-            meta = ChunkMetadata(
-                source=doc.source,
-                doc_id=doc.doc_id,
-                doc_type=doc.doc_type.value,
-                title=doc.title,
-                section_path=doc.metadata.get("section_path", ""),
-                url=doc.url,
-                page=doc.metadata.get("page"),
-                published_date=doc.metadata.get("published_date"),
-                modified_date=doc.metadata.get("modified_date"),
-                ids=extract_ids(text[:1000]),
-                severity=doc.metadata.get("severity"),
-                cvss=doc.metadata.get("cvss"),
-                content_hash=doc.content_hash,
-            )
-            chunks.append(
-                Chunk(
-                    chunk_id=f"{doc.doc_id}:0",
-                    doc_id=doc.doc_id,
-                    text=text[:1000],
-                    index=0,
                     metadata=meta,
                 )
             )

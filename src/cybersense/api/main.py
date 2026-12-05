@@ -90,107 +90,6 @@ app.include_router(ingest_router, prefix="/api/v1")
 app.include_router(admin_router, prefix="/api/v1")
 
 
-@app.get("/test-groq", tags=["debug"])
-async def test_groq():
-    """Verify Groq API connectivity and key configuration."""
-    settings = get_settings()
-    key = settings.groq_api_key or ""
-    key_preview = f"{key[:6]}...{key[-4:]}" if len(key) > 10 else f"len={len(key)}"
-    try:
-        from cybersense.generation.llm import GroqClient
-
-        client = GroqClient(api_key=key, model=settings.generation.model)
-        answer = await client.generate("Say 'Groq is operational!' in 4 words.")
-        return {
-            "status": "ok",
-            "provider": settings.generation.provider,
-            "model": settings.generation.model,
-            "key": key_preview,
-            "response": answer,
-        }
-    except Exception as exc:
-        import traceback
-
-        return {
-            "status": "error",
-            "provider": settings.generation.provider,
-            "key": key_preview,
-            "error": f"{type(exc).__name__}: {exc}",
-            "traceback": traceback.format_exc(),
-        }
-
-
-@app.get("/debug/embed", tags=["debug"])
-async def debug_embed():
-    """Test embedding model loading and query embedding in isolation."""
-    import time
-
-    from cybersense.api.deps import get_embedder
-
-    settings = get_settings()
-    try:
-        t0 = time.perf_counter()
-        embedder = get_embedder(settings)
-        vec = embedder.encode_query("What is Log4Shell?")
-        elapsed_ms = (time.perf_counter() - t0) * 1000
-
-        rss_mb = None
-        try:
-            with open("/proc/self/status") as f:
-                for line in f:
-                    if line.startswith("VmRSS:"):
-                        rss_mb = round(int(line.split()[1]) / 1024, 2)
-                        break
-        except Exception:
-            pass
-
-        return {
-            "status": "ok",
-            "backend": (
-                "fastembed"
-                if getattr(embedder, "_use_fastembed", None)
-                else "sentence-transformers"
-            ),
-            "dimension": len(vec),
-            "sample": vec[:3],
-            "latency_ms": round(elapsed_ms, 2),
-            "vm_rss_mb": rss_mb,
-        }
-    except Exception as exc:
-        import traceback
-
-        return {
-            "status": "error",
-            "error": f"{type(exc).__name__}: {exc}",
-            "traceback": traceback.format_exc(),
-        }
-
-
-@app.get("/debug/system", tags=["debug"])
-async def debug_system():
-    """Inspect memory and system state on the server."""
-    import os
-
-    info: dict = {"pid": os.getpid(), "env": os.environ.get("APP_ENV", "unknown")}
-    try:
-        with open("/proc/self/status") as f:
-            for line in f:
-                if any(line.startswith(k) for k in ("VmRSS:", "VmSize:", "VmPeak:")):
-                    parts = line.split()
-                    info[parts[0].rstrip(":")] = f"{int(parts[1]) // 1024} MB"
-    except Exception:
-        pass
-    try:
-        with open("/proc/meminfo") as f:
-            for line in f:
-                if any(line.startswith(k) for k in ("MemTotal:", "MemFree:", "MemAvailable:")):
-                    parts = line.split()
-                    info[parts[0].rstrip(":")] = f"{int(parts[1]) // 1024} MB"
-    except Exception:
-        pass
-    return info
-
-
 @app.get("/", tags=["root"])
 async def root() -> dict:
     """Root info endpoint."""
@@ -207,29 +106,14 @@ async def root() -> dict:
 @app.get("/health", tags=["health"])
 async def health() -> dict:
     """Liveness + dependency check."""
+    from cybersense.api.deps import get_vector_store
+
     settings = get_settings()
     checks: dict[str, str] = {"api": "ok"}
 
     try:
-        from qdrant_client import AsyncQdrantClient
-
-        if settings.qdrant_url.startswith("http://") or settings.qdrant_url.startswith("https://"):
-            import re
-
-            url = settings.qdrant_url
-            if "cloud.qdrant.io" in url:
-                url = re.sub(r":6333/?$", "", url)
-            client = AsyncQdrantClient(
-                url=url,
-                api_key=settings.qdrant_api_key or None,
-                prefer_grpc=False,
-            )
-        elif settings.qdrant_url == ":memory:":
-            client = AsyncQdrantClient(location=":memory:")
-        else:
-            client = AsyncQdrantClient(path=settings.qdrant_url)
-        await client.get_collections()
-        await client.close()
+        vs = get_vector_store(settings)
+        await vs.client.get_collections()
         checks["qdrant"] = "ok"
     except Exception as exc:
         checks["qdrant"] = f"error: {exc}"
