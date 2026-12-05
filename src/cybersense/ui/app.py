@@ -17,13 +17,18 @@ from cybersense.ui.voice_input import (
     voice_language_selector,
 )
 
-# Optional translation (non-English → English before RAG query)
+# Optional translation (non-English ↔ English before/after RAG query)
 try:
     from deep_translator import GoogleTranslator as _GoogleTranslator
     TRANSLATION_AVAILABLE = True
 except Exception:
     _GoogleTranslator = None  # type: ignore[assignment,misc]
     TRANSLATION_AVAILABLE = False
+
+try:
+    from langdetect import detect as _detect_lang
+except Exception:
+    _detect_lang = None  # type: ignore[assignment]
 
 
 # ── Config ──────────────────────────────────────────────────────────────────────
@@ -140,17 +145,62 @@ with st.sidebar:
 
 # ── Helpers ──────────────────────────────────────────────────────────────────────
 
-def maybe_translate(text: str, source_lang: str) -> tuple[str, str | None]:
-    """Translate text to English if needed. Returns (translated, original_or_None)."""
-    if source_lang.startswith("en") or not TRANSLATION_AVAILABLE or _GoogleTranslator is None:
-        return text, None
+def _translate_long(text: str, src: str, dest: str) -> str:
+    """Translate *text* from *src* to *dest*, splitting paragraphs if > 4000 chars."""
+    if _GoogleTranslator is None or not text.strip():
+        return text
+    if len(text) <= 4000:
+        return _GoogleTranslator(source=src, target=dest).translate(text) or text
+    parts: list[str] = []
+    for para in text.split("\n\n"):
+        if para.strip():
+            parts.append(_GoogleTranslator(source=src, target=dest).translate(para) or para)
+        else:
+            parts.append("")
+    return "\n\n".join(parts)
+
+
+def _resolve_query_lang(text: str, selected_voice_lang: str) -> str:
+    """Return 2-letter language code for the query ('en' if English)."""
+    if not selected_voice_lang.startswith("en"):
+        return selected_voice_lang.split("-")[0]
+    if _detect_lang is not None and len(text.strip()) >= 4:
+        try:
+            detected = _detect_lang(text)
+            if detected and not detected.startswith("en"):
+                return detected
+        except Exception:
+            pass
+    return "en"
+
+
+def maybe_translate_query(text: str, selected_voice_lang: str) -> tuple[str, str | None, str]:
+    """
+    Translate query to English if needed.
+    Returns (english_query, original_or_None, target_response_lang).
+    """
+    src_lang = _resolve_query_lang(text, selected_voice_lang)
+    if src_lang == "en" or not TRANSLATION_AVAILABLE or _GoogleTranslator is None:
+        return text, None, "en"
     try:
-        src = source_lang.split("-")[0]  # e.g. 'hi' from 'hi-IN'
-        translated = _GoogleTranslator(source=src, target="en").translate(text)
-        return (translated, text) if translated and translated.lower() != text.lower() else (text, None)
+        translated = _translate_long(text, src=src_lang, dest="en")
+        if translated and translated.lower() != text.lower():
+            return translated, text, src_lang
+        return text, None, src_lang
     except Exception as exc:
         st.warning(f"⚠️ Auto-translation failed ({exc}); sending original text.", icon="⚠️")
-        return text, None
+        return text, None, "en"
+
+
+def maybe_translate_response(text: str, target_lang: str) -> str:
+    """Translate English response back to *target_lang* before displaying."""
+    if target_lang == "en" or not TRANSLATION_AVAILABLE or _GoogleTranslator is None or not text.strip():
+        return text
+    try:
+        return _translate_long(text, src="en", dest=target_lang)
+    except Exception as exc:
+        st.warning(f"⚠️ Could not translate response to '{target_lang}' ({exc}); showing English.", icon="⚠️")
+        return text
 
 
 def stream_chat(
@@ -234,7 +284,9 @@ query_raw = user_input or st.session_state.voice_transcript
 if query_raw and query_raw.strip():
     st.session_state.voice_transcript = ""  # clear after use
 
-    translated, original = maybe_translate(query_raw.strip(), st.session_state.voice_lang)
+    translated, original, target_lang = maybe_translate_query(
+        query_raw.strip(), st.session_state.voice_lang
+    )
 
     display_text = (
         f"{original}\n\n*(Auto-translated: {translated})*" if original else query_raw.strip()
@@ -245,15 +297,26 @@ if query_raw and query_raw.strip():
     with st.chat_message("user"):
         st.markdown(display_text)
 
-    # Stream assistant response
+    # Stream assistant response (translate back to user's language before showing if non-English)
     with st.chat_message("assistant"):
         placeholder = st.empty()
         full_response = ""
         try:
-            for chunk in stream_chat(translated, st.session_state.conversation_id, enabled_sources):
-                full_response += chunk
-                placeholder.markdown(full_response + "▌")
-            placeholder.markdown(full_response)
+            if target_lang != "en":
+                with st.spinner("🌐 Generating & translating response..."):
+                    for chunk in stream_chat(
+                        translated, st.session_state.conversation_id, enabled_sources
+                    ):
+                        full_response += chunk
+                    full_response = maybe_translate_response(full_response, target_lang)
+                placeholder.markdown(full_response)
+            else:
+                for chunk in stream_chat(
+                    translated, st.session_state.conversation_id, enabled_sources
+                ):
+                    full_response += chunk
+                    placeholder.markdown(full_response + "▌")
+                placeholder.markdown(full_response)
         except httpx.HTTPStatusError as e:
             try:
                 detail = e.response.text
@@ -266,4 +329,5 @@ if query_raw and query_raw.strip():
             placeholder.error(full_response)
 
     st.session_state.messages.append({"role": "assistant", "content": full_response})
-    st.rerun()
+    # Do NOT call st.rerun() here — rerunning mid-lifecycle causes st.audio_input
+    # to show "An error has occurred" after recording.

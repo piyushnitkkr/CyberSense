@@ -5,4 +5,5 @@ SpeechRecognition>=3.10.0
 standard-aifc>=3.13.0; python_version >= "3.13"
 audioop-lts>=0.2.1; python_version >= "3.13"
 deep-translator>=1.11.4
+langdetect>=1.0.9
 requests>=2.31.0
