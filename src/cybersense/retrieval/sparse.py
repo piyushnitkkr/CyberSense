@@ -52,7 +52,7 @@ class BM25Index:
     def search(self, query: str, k: int = 30) -> list[RetrievedChunk]:
         """Return top-k results by BM25 score."""
         if self._bm25 is None:
-            logger.warning("BM25: index not built yet")
+            logger.debug("BM25: index not built yet")
             return []
 
         tokens = _tokenize(query)

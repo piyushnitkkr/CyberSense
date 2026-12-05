@@ -67,7 +67,7 @@ with st.sidebar:
     if st.checkbox("MITRE ATT&CK",  value=True): enabled_sources.append("attack")
     if st.checkbox("MITRE CWE",      value=True): enabled_sources.append("cwe")
     if st.checkbox("OWASP Top 10",   value=True): enabled_sources.append("owasp")
-    if st.checkbox("Custom Docs",    value=True): enabled_sources.append("user_docs")
+    if st.checkbox("Custom Docs",    value=True): enabled_sources.append("upload")
 
     st.divider()
 
@@ -103,7 +103,7 @@ with st.sidebar:
     st.markdown("**🔌 API Status**")
     if st.button("Check health", use_container_width=True):
         try:
-            r = httpx.get(f"{API_BASE}/health", timeout=5)
+            r = httpx.get(f"{API_BASE}/health", timeout=35)
             st.success("API: Online ✅") if r.status_code == 200 else st.error(f"API: HTTP {r.status_code}")
         except Exception as e:
             st.error(f"API: Unreachable — {e}")
@@ -135,14 +135,15 @@ def stream_chat(
         "session_id": conv_id,
         "stream": True,
     }
-    if sources:
+    # Only filter when user narrows sources; when all 4 are checked, search full Qdrant corpus
+    if sources and len(sources) < 4:
         payload["filters"] = {"sources": sources}
     with httpx.stream(
         "POST",
         CHAT_ENDPOINT,
         json=payload,
         headers={"Accept": "text/event-stream"},
-        timeout=60,
+        timeout=90,
     ) as resp:
         # Read error body before raise_for_status so .text is available
         if resp.status_code >= 400:
