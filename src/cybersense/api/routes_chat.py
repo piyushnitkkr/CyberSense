@@ -201,11 +201,17 @@ def _stream_response(
 
     async def _generate() -> AsyncIterator[str]:
         collected = []
-        async for token in llm.stream(
-            user_msg, system=system, max_tokens=max_tokens, temperature=temperature
-        ):
-            collected.append(token)
-            yield f"data: {json.dumps({'token': token})}\n\n"
+        try:
+            async for token in llm.stream(
+                user_msg, system=system, max_tokens=max_tokens, temperature=temperature
+            ):
+                collected.append(token)
+                yield f"data: {json.dumps({'token': token})}\n\n"
+        except Exception as exc:
+            err_msg = f"❌ Generation error: {type(exc).__name__}: {exc}"
+            yield f"data: {json.dumps({'token': err_msg})}\n\n"
+            yield f"data: {json.dumps({'done': True, 'answer': err_msg, 'citations': [], 'session_id': session_id})}\n\n"
+            return
 
         full_answer = "".join(collected)
         if chunks:

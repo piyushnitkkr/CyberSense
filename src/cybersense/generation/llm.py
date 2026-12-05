@@ -83,10 +83,12 @@ class GroqClient(LLMClient):
                 return res
             except Exception as e:
                 err_str = str(e).lower()
-                # Model doesn't exist for this key → try next
+                # Model doesn't exist / decommissioned for this key → try next
                 if (
                     "model_not_found" in err_str
+                    or "decommissioned" in err_str
                     or "does not exist" in err_str
+                    or "not found" in err_str
                     or "access" in err_str
                 ):
                     last_exc = e
@@ -126,6 +128,8 @@ class GroqClient(LLMClient):
             messages, max_tokens=max_tokens, temperature=temperature, stream=True
         )
         async for chunk in stream:
+            if not chunk.choices:
+                continue
             token = chunk.choices[0].delta.content
             if token:
                 yield token
