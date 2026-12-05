@@ -253,10 +253,12 @@ st.caption(
     "or upload your own security documents."
 )
 
-# Chat history
-for msg in st.session_state.messages:
-    with st.chat_message(msg["role"]):
-        st.markdown(msg["content"])
+# Chat history container (new messages also render inside here so the voice button stays below)
+chat_container = st.container()
+with chat_container:
+    for msg in st.session_state.messages:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
 
 # ── Voice input row ───────────────────────────────────────────────────────────────
 
@@ -292,41 +294,42 @@ if query_raw and query_raw.strip():
         f"{original}\n\n*(Auto-translated: {translated})*" if original else query_raw.strip()
     )
 
-    # Append + display user message
+    # Append + display user message and assistant response inside chat_container
+    # so the voice record button stays positioned below the latest AI response.
     st.session_state.messages.append({"role": "user", "content": display_text})
-    with st.chat_message("user"):
-        st.markdown(display_text)
+    with chat_container:
+        with st.chat_message("user"):
+            st.markdown(display_text)
 
-    # Stream assistant response (translate back to user's language before showing if non-English)
-    with st.chat_message("assistant"):
-        placeholder = st.empty()
-        full_response = ""
-        try:
-            if target_lang != "en":
-                with st.spinner("🌐 Generating & translating response..."):
+        with st.chat_message("assistant"):
+            placeholder = st.empty()
+            full_response = ""
+            try:
+                if target_lang != "en":
+                    with st.spinner("🌐 Generating & translating response..."):
+                        for chunk in stream_chat(
+                            translated, st.session_state.conversation_id, enabled_sources
+                        ):
+                            full_response += chunk
+                        full_response = maybe_translate_response(full_response, target_lang)
+                    placeholder.markdown(full_response)
+                else:
                     for chunk in stream_chat(
                         translated, st.session_state.conversation_id, enabled_sources
                     ):
                         full_response += chunk
-                    full_response = maybe_translate_response(full_response, target_lang)
-                placeholder.markdown(full_response)
-            else:
-                for chunk in stream_chat(
-                    translated, st.session_state.conversation_id, enabled_sources
-                ):
-                    full_response += chunk
-                    placeholder.markdown(full_response + "▌")
-                placeholder.markdown(full_response)
-        except httpx.HTTPStatusError as e:
-            try:
-                detail = e.response.text
-            except Exception:
-                detail = str(e)
-            full_response = f"❌ API error ({e.response.status_code}): {detail}"
-            placeholder.error(full_response)
-        except Exception as e:
-            full_response = f"❌ Connection error: {e}"
-            placeholder.error(full_response)
+                        placeholder.markdown(full_response + "▌")
+                    placeholder.markdown(full_response)
+            except httpx.HTTPStatusError as e:
+                try:
+                    detail = e.response.text
+                except Exception:
+                    detail = str(e)
+                full_response = f"❌ API error ({e.response.status_code}): {detail}"
+                placeholder.error(full_response)
+            except Exception as e:
+                full_response = f"❌ Connection error: {e}"
+                placeholder.error(full_response)
 
     st.session_state.messages.append({"role": "assistant", "content": full_response})
     # Do NOT call st.rerun() here — rerunning mid-lifecycle causes st.audio_input
